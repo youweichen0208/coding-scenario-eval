@@ -1,0 +1,18 @@
+{
+  "source": "https://github.com/youweichen0208/skillset",
+  "commit": "a5abc093b025148b6b9ced05b6dfb59e415597af",
+  "bindings": {
+    "Q1": { "entry": "ask", "dependencies": [] },
+    "Q2": { "entry": "ask", "dependencies": [] },
+    "F1": { "entry": "feat", "dependencies": ["tdd", "walkthrough"] },
+    "F2": { "entry": "feat", "dependencies": ["tdd"] },
+    "D1": { "entry": "bug-fix", "dependencies": ["tdd", "walkthrough"] },
+    "D2": { "entry": "bug-fix", "dependencies": ["tdd", "walkthrough"] },
+    "S1": { "entry": "plan", "dependencies": ["tdd", "walkthrough"] },
+    "S2": { "entry": "plan", "dependencies": ["tdd", "walkthrough"] },
+    "T1": { "entry": "tdd", "dependencies": ["walkthrough"] },
+    "T2": { "entry": "tdd", "dependencies": ["walkthrough"] },
+    "T3": { "entry": "tdd", "dependencies": ["walkthrough"] },
+    "T4": { "entry": "tdd", "dependencies": ["walkthrough"] }
+  }
+}

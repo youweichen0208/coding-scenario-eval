@@ -1,0 +1,21 @@
+{
+  "repos": [
+    {
+      "path": "app-portal",
+      "initialCommit": "Initial app portal",
+      "branches": []
+    },
+    {
+      "path": "inspector-engine",
+      "initialBranch": "release/v2.3",
+      "initialOverrides": {
+        "src/retry.js": "export const DEFAULT_RETRIES = 1;\n"
+      },
+      "initialCommit": "Release v2.3 baseline (DEFAULT_RETRIES = 1)",
+      "mainOverrides": {
+        "src/retry.js": "export const DEFAULT_RETRIES = 3;\n"
+      },
+      "mainCommit": "v2.4 dev: bump DEFAULT_RETRIES to 3"
+    }
+  ]
+}

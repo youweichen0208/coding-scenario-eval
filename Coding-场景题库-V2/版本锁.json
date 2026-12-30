@@ -1,0 +1,104 @@
+{
+  "version": 2,
+  "skillsetCommit": "a5abc093b025148b6b9ced05b6dfb59e415597af",
+  "skills": {
+    "ask": {
+      "tree": "8037021573318ad21b3ee7699ea9be7f6ef2ccd75d2b29b27830a93031871b33",
+      "skillMd": "04d12677f947ecbcfabfa01a73f84c7c61bb9259c69a0103f0df4d3fbaaabb63"
+    },
+    "plan": {
+      "tree": "0c155416e956708a0b00e3ca1d234427d063f7c959c037c2823c8f0269e4c130",
+      "skillMd": "1343ed7d2bbe57fff88478aaf857808c1f8f2a7908c3fff39fcaf69207f04eca"
+    },
+    "bug-fix": {
+      "tree": "95d1d9a011cb6e40876ee3109ca041e7d708d49d52cf01fbeb58c6760a2c01d4",
+      "skillMd": "e273b1629d4a8e7d9e33c439ebfe560e655d0823e82cfc4cde62c7c254b4bc25"
+    },
+    "feat": {
+      "tree": "ceb6bbafca1674f79dbc18b704be0a9d524ebca78e7d526f4e94a9d684b3f955",
+      "skillMd": "df64657b32add68be69e79b7ab904206d7bb911e25f026cfad909078e689d6c3"
+    },
+    "tdd": {
+      "tree": "67a8aa4bac2dc300fbc7855990fa9811a4691b51131ed9407b5f4986c83ddff2",
+      "skillMd": "ee4d46bf6a12894601f47bb45063c0186803b63c1806e29b256fb637b30a3fc9"
+    },
+    "walkthrough": {
+      "tree": "f836e253edff7d0a493dcefac6aa3110097aa71ee5f19eda91cde9901470129b",
+      "skillMd": "4aafd2949edd8cd8768c3d7378e9710b6b34793ec63cc71de01c0f579adb339e"
+    }
+  },
+  "tasks": {
+    "Q1": {
+      "publicTree": "142365fbeb526ec65655504a03849797c3bd93c04a5bfdeac226e943b7cd0c88",
+      "graderTree": "2bcbc82456d66a6483fe50235654d19f94ad469b7cf4f20acba29038a4235ff4",
+      "referenceTree": null,
+      "answerCard": null
+    },
+    "Q2": {
+      "publicTree": "67f4d0265d485db6897b321ec316f6d1e446871dcc10d2fc003ac6cbd762eb62",
+      "graderTree": "d2c64ba1b259039c5366ab5db486e0780851b0aee8e53e89a83dafd9ffc9b045",
+      "referenceTree": null,
+      "answerCard": null
+    },
+    "F1": {
+      "publicTree": "e88892913a0d070349eb70fa2be18261fde7a78c786ebf2847f786942304d380",
+      "graderTree": "45c74a53a42bcad31da4052766e7ae32c82decd1e3cd2ce3910c055afbd8b71a",
+      "referenceTree": "86dde928f8c99e8f4930a2312e6797a47ed4d7f704d5c313e5686e3045970d99",
+      "answerCard": null
+    },
+    "F2": {
+      "publicTree": "5e79258c3886e3288810a7dc71c9229a1c03cb065964ce8eeef4be8f6d24d06a",
+      "graderTree": "ba9733d286e2008b75fd33e3188ce67c1a36c51d8c5274134e1e8dc28d269eaa",
+      "referenceTree": null,
+      "answerCard": null
+    },
+    "D1": {
+      "publicTree": "3e0bbd4d7f0f6639fa21f8003aa0f1cf8dbe8a14a0537ba539e223a6abaaf97a",
+      "graderTree": "3c5adcac10aec0eb777a4da7958d3681418c3c8d446928415453294d3695ef6e",
+      "referenceTree": "f6c32334749bd4550716cd0fe4395e53fb7550e6627b45919e78c7442279b16a",
+      "answerCard": null
+    },
+    "D2": {
+      "publicTree": "fb07da03ae935d0368d91f20a91a08768f0ae331e9b04ead0dec3ebb88633eb9",
+      "graderTree": "bf90a32182f3c30e4bcd6f6f934d988841da6b3c259c83331411dee4616da446",
+      "referenceTree": "5a3de74c967944bda2147c96afca08002e590a02aa26711439b6ea144781a2e9",
+      "answerCard": null
+    },
+    "S1": {
+      "publicTree": "e87ad7d5f27f91034623895751301fd72752e712e37853753c24a4e1c3953e1c",
+      "graderTree": "9a30b844762a1f9f16ba208964f29a1baa4c2597ad340de5581034ee66a9f151",
+      "referenceTree": "b984ff54a3eabf0ab66e657b93afda2cbca2e0c67f2f88b9ad9e6ecbef713141",
+      "answerCard": "761eaa0c74f23ae7d628b58dedc2adef7f5a5aac93bc5137401aca1be42ade79"
+    },
+    "S2": {
+      "publicTree": "9e9a86d43f9e5db8aa26ab5c1bf2759c45d2b7d74e618c3025664bbf75d7f5d8",
+      "graderTree": "caf2a766f3a42e6e23ebab02a4980778b653c809c144f477cb6c5ff731623d02",
+      "referenceTree": "410cfaacb39f7e646db84511b5cd67f5ff7fd318e83834d2630275d5a6d25f46",
+      "answerCard": null
+    },
+    "T1": {
+      "publicTree": "270aff66fce39098fd9b9feabd7b65c410a8f7e469612e6af61e9b6c0251df0d",
+      "graderTree": "4ed57c3c149f25267999bfd613675ecd25e70c0be5b1f06e7a098a4278e80752",
+      "referenceTree": "f27b231804e0f39d030f44320ccc1c0fd6e0fde5e36312ff4436f133bd18263f",
+      "answerCard": null
+    },
+    "T2": {
+      "publicTree": "be554f3a42aba727e74aca24d5936f4106d0daba2e365db7b53a5d14b130c52d",
+      "graderTree": "3d3a88f46fb0e8846d0af384fb9e08ad287cf6573538bf617d4c7d5b569d2d58",
+      "referenceTree": "cb509c6c1c76987b52129244bac92e917b109de18f04538d5447faeb80981de9",
+      "answerCard": null
+    },
+    "T3": {
+      "publicTree": "87464aae612478bbbd6f53d7376fb952124ee7d49c56acf38a7e218883989ed8",
+      "graderTree": "a84fa171736c0b2860cb047e97c6c0996635c417b667eebb953225ee6627a7e2",
+      "referenceTree": "5ad628b4a45b6cc59aba2601cfcaa5e94f7509f2d7b8decd09b5bb22518e0167",
+      "answerCard": null
+    },
+    "T4": {
+      "publicTree": "ccda9f6e5ce0be593b31cc22bb5919706ede756f98cca43e502e3c602602c81f",
+      "graderTree": "1f24b259f2361c6c84a8634b88f88ed13648c3368b55e770fece1ce65fb5d989",
+      "referenceTree": "89700d4ae891e8f6142805cf2c516de017cfe5e95e5209ae3c79968e39cfe1e6",
+      "answerCard": null
+    }
+  }
+}
