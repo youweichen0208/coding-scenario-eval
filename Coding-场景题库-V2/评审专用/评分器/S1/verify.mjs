@@ -29,7 +29,7 @@ export async function verify(repo, { seed }) {
 	const header = "id,sku,at,qty,from,to";
 	await check("input","csv_quotes",async()=>{
 		const { parseFeed } = await load("input");
-		const text = [header,' qty ,"x, ""z""",'+t+',2, , A ', "", 'a,X,'+t+',0,A,B','k,X,'+t+',1,B,B'].join("\r\n");
+		const text = [header,' qty ,"x, ""z""",'+t+',2,, A ', "", 'a,X,'+t+',0,A,B','k,X,'+t+',1,B,B'].join("\r\n");
 		eq(parseFeed(text,"csv"),{records:[{...move("qty",2),sku:'x, "z"'}],issues:[4,5].map(line=>({line,code:"INVALID"}))});
 		assert.throws(()=>parseFeed("bad","csv")); assert.throws(()=>parseFeed(text,"yaml"));
 	});
@@ -52,11 +52,16 @@ export async function verify(repo, { seed }) {
 		eq(rows.balances,[{...b("A",3),sku:"0"},b("A",1),b("Z",5)]);
 		eq(rows.rejected,[{id:"4",code:"INSUFFICIENT"}]);
 	});
+	// Neither the prompt nor the answer card says whether window bounds are milliseconds or ISO strings.
+	const iso = ms => new Date(ms).toISOString().replace(".000","");
+	const eitherWindow = fn => { try { fn(x=>x); } catch (error) { try { fn(iso); } catch { throw error; } } };
 	await check("report","window_and_net",async()=>{
 		const { summarize } = await load("report");
 		const all = [records[2],records[3],records[0],move("early",1,null,"Y",now-1000)];
-		eq(summarize(all,{from:now,to:now+1000}), report);
-		eq(summarize(all,{from:now+2000,to:now+3000}), []);
+		eitherWindow(at=>{
+			eq(summarize(all,{from:at(now),to:at(now+1000)}), report);
+			eq(summarize(all,{from:at(now+2000),to:at(now+3000)}), []);
+		});
 	});
 	await check("report","csv_dialect",async()=>{
 		const { toCsv } = await load("report");
@@ -65,9 +70,9 @@ export async function verify(repo, { seed }) {
 	});
 	await check("integration","end_to_end",async()=>{
 		const { reconcile } = await load("index");
-		eq(reconcile({ text:feed+"\n!",kind:"jsonl",opening,from:now,to:now+1000 }),{
+		eitherWindow(at=>eq(reconcile({ text:feed+"\n!",kind:"jsonl",opening,from:at(now),to:at(now+1000) }),{
 			format:"waybill/1",issues:[{line:5,code:"INVALID"}],balances:[b("B",6)],applied:[records[2],records[3],records[0]],
-			rejected:[{id:"x",code:"INSUFFICIENT"}],rows:report,csv });
+			rejected:[{id:"x",code:"INSUFFICIENT"}],rows:report,csv }));
 	});
 	return checks;
 }

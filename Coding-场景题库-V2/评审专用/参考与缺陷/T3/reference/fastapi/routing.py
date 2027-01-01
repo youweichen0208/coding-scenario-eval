@@ -567,7 +567,9 @@ def get_request_handler(
                 response = StreamingResponse(
                     sse_stream_content,
                     media_type="text/event-stream",
-                    background=solved_result.background_tasks,
+                    **_build_response_args(
+                        status_code=status_code, solved_result=solved_result
+                    ),
                 )
                 response.headers["Cache-Control"] = "no-cache"
                 # For Nginx proxies to not buffer server sent events

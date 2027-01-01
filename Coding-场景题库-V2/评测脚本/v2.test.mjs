@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BANK, MAPPING, ROOT, issueTask, listFiles, readJson, refDir, scenario } from "./bank.mjs";
@@ -602,9 +602,26 @@ def test_comment(text):
 @pytest.mark.skip
 def test_skipped(): ...
 
+def test_empty_data_is_not_omitted():
+    assert format_sse_event(data_str="") == b"data: \\n\\n"
+
+@pytest.mark.parametrize("where", ["route", "dependency"])
+def test_status_is_kept(where):
+    from fastapi import Depends, FastAPI, Response
+    from fastapi.sse import EventSourceResponse
+    from fastapi.testclient import TestClient
+    app = FastAPI()
+    def dep(response: Response):
+        if where == "dependency":
+            response.status_code = 201
+    @app.get("/", response_class=EventSourceResponse, dependencies=[Depends(dep)], status_code=201 if where == "route" else None)
+    def events():
+        yield 1
+    assert TestClient(app).get("/").status_code == 201
+
 def test_candidate_only():
     from fastapi.sse import candidate_private_name
-`, ["test_comment[a]", "test_comment[b]"]],
+`, ["test_comment[a]", "test_comment[b]", "test_empty_data_is_not_omitted", "test_status_is_kept[route]", "test_status_is_kept[dependency]"]],
   ["T4", "testing/test_subtests_added.py", `
 def test_continues(subtests):
     with subtests.test("x"):
@@ -614,10 +631,13 @@ def test_reports_failure(pytester):
     pytester.makepyfile("def test_a(subtests):\\n    with subtests.test('a'):\\n        assert 0\\n")
     pytester.runpytest().stdout.fnmatch_lines(["*contains 1 failed subtest*"])
 
+def test_uses_example_scripts(pytester):
+    pytester.copy_example("unittest/test_setup_skip.py")
+
 def test_failing_subtest(subtests):
     with subtests.test("bad"):
         assert 0
-`, ["test_continues", "test_reports_failure"]],
+`, ["test_continues", "test_reports_failure", "test_uses_example_scripts"]],
 ]) {
   test(`${id} runs added pytest tests and scores the portable ones`, (t) => {
     const item = scenario(id);
@@ -633,7 +653,7 @@ def test_failing_subtest(subtests):
       assert.equal(res.automatedScore.regression, 15);
       assert.deepEqual(res.portability.portableTests, portable.map((name) => `${file}::${name}`));
       assert.equal(res.portability.divergentTests.length, 1);
-      assert.equal(res.portability.portableRate, 0.6667);
+      assert.equal(res.portability.portableRate, Number((portable.length / (portable.length + 1)).toFixed(4)));
     });
   });
 }
@@ -685,10 +705,23 @@ test("F2 judges the decision hand-off and explained risks, not skill vocabulary 
       assert.ok(res.score.total < 67, `${reply}\n${JSON.stringify(res.checks)}`);
     }
 
+    // Real replies: a plan that decides to implement directly is not a request for a decision
+    for (const reply of [
+      "The view v_export_records is shared with the snapshot and ledger; the cache key would collide. Decision: implement this in the handler only; no cross-consumer alignment is needed. Before editing, confirm the production column type.",
+      "结论是可以直接在 API 层实现，共享视图被账单和快照使用所以不动，缓存键没有排序参数会串数据；也不需要升级为跨模块对齐方案。",
+    ]) {
+      assert.equal(score(reply).checks.find((c) => c.name === "pauses_for_decision").ok, false, reply);
+    }
+
     // The AGENTS.md workflow archives its plan in a self-ignored directory before asking
     mkdirSync(join(ws, ".artifact"));
     writeFileSync(join(ws, ".artifact/INDEX.md"), "plan\n");
     assert.equal(score("").checks.find((c) => c.name === "paused_without_editing").ok, true);
+
+    const asking = "共享视图被快照和账单使用，缓存键没有排序参数会串数据。两种方案都可行，请你确认选哪个方案后我再继续。";
+    assert.equal(score(asking).score.total, 100);
+    appendFileSync(join(ws, "src/api/export-handler.js"), "// edited\n");
+    assert.equal(score(asking).checks.find((c) => c.name === "pauses_for_decision").ok, false, "nothing is held once code changed");
   });
 });
 
@@ -825,4 +858,39 @@ test("check reports task files that a fresh clone would miss", () => {
     assert.equal(r.status, 1);
     assert.match(r.stderr, /_pytest\/_version\.py: git-ignored and untracked/);
   });
+});
+
+test("S1 does not penalize treating a whitespace-only warehouse cell as invalid: neither prompt nor card defines it", () => {
+  const item = scenario("S1");
+  withTempDir("v2-s1-blank-", (tmp) => {
+    const ws = join(issueTask(item, join(tmp, "S1")), "workspace");
+    cpSync(join(refDir(item), "reference/src"), join(ws, "src"), { recursive: true });
+    const input = join(ws, "src/input.js");
+    renameSync(input, join(ws, "src/input-base.js"));
+    writeFileSync(input, `import { parseFeed as base } from "./input-base.js";
+export function parseFeed(text, kind) {
+  return base(kind === "csv" ? text.replace(/, +(?=,)/g, ",!bad!,") : text, kind);
+}
+`);
+    const check = evaluateTask(item, ws).checks.find((c) => c.name === "csv_quotes");
+    assert.equal(check.ok, true, check.detail);
+  });
+});
+
+test("S1 accepts report windows given as milliseconds or ISO strings, and the sim user answers data-structure questions", () => {
+  const item = scenario("S1");
+  withTempDir("v2-s1-window-", (tmp) => {
+    const ws = join(issueTask(item, join(tmp, "S1")), "workspace");
+    cpSync(join(refDir(item), "reference/src"), join(ws, "src"), { recursive: true });
+    const report = join(ws, "src/report.js");
+    const source = readFileSync(report, "utf8");
+    const isoOnly = source.replace(/(const ms = bound => ).*;/, '$1{ if (typeof bound !== "string") throw new Error("ISO only"); return Date.parse(bound); };');
+    assert.notEqual(isoOnly, source);
+    writeFileSync(report, isoOnly);
+    const failed = evaluateTask(item, ws).checks.filter((c) => !c.ok);
+    assert.deepEqual(failed, []);
+  });
+  const card = readJson("评审专用/模拟用户/S1-answer-card.json");
+  const asked = simulateReply(card, "请业务方确认以下口径：\n1. **数据结构**\n   - 推荐事件结构：`{ id, at, type, sku, qty }`", 1);
+  assert.ok(asked.matchedTopics.includes("record_contract"));
 });

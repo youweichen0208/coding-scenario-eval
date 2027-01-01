@@ -201,7 +201,7 @@
         "pythonPath": "src",
         "testRoot": "testing/",
         "modules": ["iniconfig", "packaging", "pluggy", "pygments"],
-        "pytestArgs": ["-p", "pytester"]
+        "pytestArgs": ["-p", "pytester", "-o", "pytester_example_dir=testing/example_scripts"]
       },
       "limits": { "minutes": 120, "requests": 240, "maxTestRuns": 30 }
     }
