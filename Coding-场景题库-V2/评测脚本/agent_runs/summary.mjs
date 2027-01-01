@@ -27,7 +27,7 @@ const rows = matrix().filter((s) => existsSync(join(runDir(s), "score.json"))).m
     testRuns: s.process.testRuns, redFirst: s.process.tdd.redBeforeProdEdit, walkthrough: s.process.walkthrough?.tier ?? null,
     artifactPlan: s.process.artifacts.some((f) => f.endsWith("implementation_plan.md")), artifactWalkthrough: s.process.artifacts.some((f) => f.endsWith("walkthrough.md")),
     approvals: s.approvals, simRounds: s.simRounds, prodChanged: s.prodChanged, gatewayRetries: s.requests.gatewayRetries.length, attempt: s.attempt,
-    upstream: s.requests.upstreams.join(" "), responseModel: s.requests.responseModels.join(" "),
+    upstream: (s.requests.upstreams ?? ["first-gateway"]).join(" "), responseModel: (s.requests.responseModels ?? s.requests.models.map((m) => `${m} (echoed id)`)).join(" "),
     withinLimits: { minutes: s.wallMs / 60000 <= item.limits.minutes, requests: s.requests.requests <= item.limits.requests, tests: s.process.testRuns <= item.limits.maxTestRuns },
   };
 });
