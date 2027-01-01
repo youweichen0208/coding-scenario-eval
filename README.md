@@ -5,7 +5,7 @@ Coding Agent 场景评测资产归档仓库，汇集 **Coding-场景题库-V2** 
 ## 目录结构
 
 - [`Coding-场景题库-V2/`](./Coding-场景题库-V2/README.md)：全难度梯度（L1–L5）、12 题场景评测题库（含公开题目、评审专用评分器/参考实现/缺陷/模拟用户答复卡、V2 评测与审计脚本、`版本锁.json`）。
-- [`lite-ide/AGENTS.md`](./lite-ide/AGENTS.md)：Lite IDE 创建 Workspace 时自动生成的工程协作指南模板（源自 `lite-ide@3329f10` 的 `server/workspace-agents-template.ts`）。
+- [`lite-ide/AGENTS.md`](./lite-ide/AGENTS.md)：Lite IDE 创建 Workspace 时自动生成的工程协作指南模板（源自 `lite-ide@80274b3` 的 `server/workspace-agents-template.ts`）。
 
 ## 快速校验
 
