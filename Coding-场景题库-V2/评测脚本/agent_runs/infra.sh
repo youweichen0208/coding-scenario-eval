@@ -10,7 +10,7 @@ up)
   docker rm -f eval-proxy >/dev/null 2>&1 || true
   docker create --name eval-proxy --network bridge --restart unless-stopped \
     -v "$EVAL_SECRETS:/run/gateway.env:ro" -v "$HERE/proxy.mjs:/proxy.mjs:ro" \
-    -v "$HERE/../../../lite-ide/AGENTS.md:/agents.md:ro" -v "$EVAL_OUT/proxy:/out" \
+    -v "${EVAL_AGENTS_MD:-$HERE/../../../lite-ide/AGENTS.md}:/agents.md:ro" -v "$EVAL_OUT/proxy:/out" \
     --entrypoint sh coding-cases:b4 -c '. /run/gateway.env; export ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN; exec node /proxy.mjs' >/dev/null
   docker network connect eval-net eval-proxy
   docker start eval-proxy >/dev/null

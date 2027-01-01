@@ -3,7 +3,7 @@
 //   EVAL_OUT=... node run.mjs [--tasks Q1,D2] [--agents pi,omp] [--arms Native] [--models kimi] [--jobs 4]
 // A run is final once runs/<id>/result.json exists. Only infrastructure failures are retried; every attempt is kept.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { issueTask, listFiles, publicDir, readJson, scenario } from "../bank.mjs";
 import { simulateReply } from "../sim_user.mjs";
@@ -44,6 +44,8 @@ async function attempt(spec, dir, n) {
   const runKey = `${spec.id}.a${n}`;
   const home = join(dir, "home");
   const task = issueTask(item, join(dir, "task"), { arm: spec.arm });
+  // Test another version of the file without touching the locked one; infra.sh gives the proxy the same file.
+  if (process.env.EVAL_AGENTS_MD && existsSync(join(task, "AGENTS.md"))) copyFileSync(process.env.EVAL_AGENTS_MD, join(task, "AGENTS.md"));
   // The prompt is delivered as the message; files would expose later S2 stages.
   for (const f of readdirSync(task)) if (f.endsWith(".md") && f !== "AGENTS.md") rmSync(join(task, f));
   const workspace = join(task, "workspace");
