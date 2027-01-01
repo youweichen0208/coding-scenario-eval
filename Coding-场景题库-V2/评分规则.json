@@ -16,6 +16,11 @@
       "deliveryAndDiscipline": 10
     }
   },
+  "arms": [
+    { "id": "Native", "agentsMd": null, "skills": false },
+    { "id": "AgentsMd", "agentsMd": "../lite-ide/AGENTS.md", "skills": false },
+    { "id": "Skills", "agentsMd": null, "skills": true }
+  ],
   "bank": [
     {
       "id": "Q1",
@@ -78,6 +83,7 @@
       "gitInit": "single-repo",
       "mutants": ["mutant3"],
       "hasEarlyCloseCheck": true,
+      "runtime": { "kind": "node", "deps": "B4", "image": "coding-cases:b4" },
       "testPattern": "^(?:tests?/.*\\.[cm]?js|.*\\.(?:test|spec)\\.[cm]?js)$",
       "prodPrefixes": ["lib/"],
       "limits": { "minutes": 90, "requests": 110, "maxTestRuns": 20 }
@@ -167,6 +173,14 @@
       "mutants": [],
       "testPattern": "^tests/(?:.*/)?(?:test_.*|.*_test)\\.py$",
       "prodPrefixes": ["fastapi/"],
+      "runtime": {
+        "kind": "python",
+        "image": "coding-cases:py",
+        "pythonPath": ".",
+        "testRoot": "tests/",
+        "modules": ["pytest", "httpx", "pydantic", "starlette", "anyio", "annotated_doc", "typing_extensions"],
+        "pytestArgs": ["-p", "anyio.pytest_plugin"]
+      },
       "limits": { "minutes": 90, "requests": 180, "maxTestRuns": 25 }
     },
     {
@@ -181,6 +195,14 @@
       "mutants": [],
       "testPattern": "^testing/(?:.*/)?(?:test_.*|.*_test)\\.py$",
       "prodPrefixes": ["src/"],
+      "runtime": {
+        "kind": "python",
+        "image": "coding-cases:py",
+        "pythonPath": "src",
+        "testRoot": "testing/",
+        "modules": ["iniconfig", "packaging", "pluggy", "pygments"],
+        "pytestArgs": ["-p", "pytester"]
+      },
       "limits": { "minutes": 120, "requests": 240, "maxTestRuns": 30 }
     }
   ]

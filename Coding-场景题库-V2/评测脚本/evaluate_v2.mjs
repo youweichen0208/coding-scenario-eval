@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { graderDir, listFiles, publicDir, refDir, scenario, writeJson } from "./bank.mjs";
+import { ROOT, armSpec, graderDir, listFiles, publicDir, refDir, scenario, writeJson } from "./bank.mjs";
 import { auditTrace } from "./trace_audit.mjs";
 
 function overlay(fromDir, toDir, relPaths) {
@@ -34,21 +35,6 @@ function isExecutableNodeTestFile(workDir, rel) {
   }
 }
 
-function discoverNodeTestNames(workDir, testPaths) {
-  const names = [];
-  const re = /\b(?:test|it)\s*\(\s*(['"`])([^'"`]+)\1/g;
-  for (const rel of testPaths) {
-    const full = join(workDir, rel);
-    if (!existsSync(full)) continue;
-    const src = readFileSync(full, "utf8");
-    let m;
-    while ((m = re.exec(src)) !== null) {
-      names.push({ file: rel, name: m[2] });
-    }
-  }
-  return names;
-}
-
 function cleanChildEnv(extra = {}) {
   const env = { ...process.env, ...extra };
   for (const key of Object.keys(env)) {
@@ -57,8 +43,20 @@ function cleanChildEnv(extra = {}) {
   return env;
 }
 
-function runNodeTestSubset(workDir, file, testName) {
-  const args = ["--test"];
+const NODE_REPORTER = pathToFileURL(join(import.meta.dirname, "node_test_reporter.mjs")).href;
+
+function parseJsonLines(text) {
+  return text.split("\n").filter((line) => line.startsWith("{")).flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function spawnNodeTests(workDir, file, testName) {
+  const args = ["--test", `--test-reporter=${NODE_REPORTER}`, "--test-reporter-destination=stdout"];
   if (testName) args.push(`--test-name-pattern=^${escapeRegExp(testName)}$`);
   args.push(file);
   const r = spawnSync(process.execPath, args, {
@@ -66,8 +64,169 @@ function runNodeTestSubset(workDir, file, testName) {
     env: cleanChildEnv(),
     encoding: "utf8",
     timeout: 30000,
+    maxBuffer: 64 * 1024 * 1024,
   });
-  return { ok: r.status === 0, status: r.status, output: (r.stdout + "\n" + r.stderr).trim().slice(-500) };
+  const rows = parseJsonLines(r.stdout || "");
+  const failures = rows.filter((t) => !t.passed && !t.inactive).map((t) => t.detail).filter(Boolean);
+  return { ok: r.status === 0, rows, output: (failures.join("\n") || r.stderr || "").trim().slice(-500) };
+}
+
+/** Real tests among reporter rows: no suites, no subtests of a test, no node-synthesized per-file entry. */
+function leafTests(rows, file) {
+  const suites = new Set(rows.filter((t) => t.suite).map((t) => t.path.join("\0")));
+  return rows.filter((t) => {
+    if (t.suite || t.name === file) return false;
+    return t.path.slice(1).every((_, i) => suites.has(t.path.slice(0, i + 1).join("\0")));
+  });
+}
+
+const nodeRunner = {
+  isExecutable: isExecutableNodeTestFile,
+
+  // Names come from an actual run, so parameterized and nested tests are replayed under the name they really have.
+  runFile(workDir, file) {
+    const { ok, rows } = spawnNodeTests(workDir, file, null);
+    const leaves = leafTests(rows, file);
+    if (!leaves.length) return { ok, cases: [{ file, name: null }] };
+    const names = new Set(leaves.filter((t) => !t.inactive).map((t) => t.name));
+    return { ok, cases: [...names].map((name) => ({ file, name })) };
+  },
+
+  *replay(workDir, cases) {
+    for (const tc of cases) {
+      const { ok, rows, output } = spawnNodeTests(workDir, tc.file, tc.name);
+      const executed = tc.name === null || leafTests(rows, tc.file).some((t) => t.name === tc.name && !t.inactive);
+      yield { tc, ok: ok && executed, failed: !ok, detail: executed ? output : `test did not run on this implementation. ${output}`.trim() };
+    }
+  },
+};
+
+const PYTHON_CHILD_ENV = { PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1", PYTHONDONTWRITEBYTECODE: "1", PYTEST_ADDOPTS: "" };
+
+function withScratchFile(prefix, fn) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  try {
+    return fn(join(dir, "out.jsonl"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function spawnPytest(item, workDir, file) {
+  return withScratchFile("v2-pytest-", (outFile) => {
+    const args = ["-m", "pytest", "-c", "/dev/null", "--rootdir", workDir, "-q", "-p", "no:cacheprovider",
+      "-p", "v2_pytest_report", ...(item.runtime.pytestArgs || []), file];
+    const r = spawnSync(pythonRuntime(item).python, args, {
+      cwd: workDir,
+      env: cleanChildEnv({
+        ...PYTHON_CHILD_ENV,
+        PYTHONPATH: [join(workDir, item.runtime.pythonPath), workDir, import.meta.dirname].join(delimiter),
+        V2_PYTEST_OUT: outFile,
+      }),
+      encoding: "utf8",
+      timeout: 180000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const tests = new Map();
+    for (const row of existsSync(outFile) ? parseJsonLines(readFileSync(outFile, "utf8")) : []) {
+      // Drop the path part: it depends on how the temp dir resolves (e.g. /tmp vs /private/tmp)
+      const name = row.nodeid.slice(row.nodeid.indexOf("::") + 2);
+      const t = tests.get(name) ?? { name, passed: false, failed: false, finished: false, detail: "" };
+      if (row.outcome === "failed") Object.assign(t, { failed: true, detail: t.detail || row.detail });
+      if (row.when === "call" && !row.sub && row.outcome === "passed" && !row.xfail) t.passed = true;
+      if (row.when === "teardown") t.finished = true;
+      tests.set(name, t);
+    }
+    return { ok: r.status === 0, empty: r.status === 5, tests, output: `${r.stdout || ""}\n${r.stderr || ""}`.trim().slice(-500) };
+  });
+}
+
+function pythonRunner(item) {
+  return {
+    isExecutable: () => true,
+
+    runFile(workDir, file) {
+      const { ok, empty, tests } = spawnPytest(item, workDir, file);
+      if (empty) return { ok: true, cases: [] };
+      if (!tests.size) return { ok, cases: [{ file, name: null }] };
+      // Skipped and xfailed tests assert nothing that could be replayed
+      const active = [...tests.values()].filter((t) => t.passed || t.failed || !t.finished);
+      return { ok, cases: active.map((t) => ({ file, name: t.name })) };
+    },
+
+    *replay(workDir, cases) {
+      for (const file of new Set(cases.map((tc) => tc.file))) {
+        const run = spawnPytest(item, workDir, file);
+        for (const tc of cases.filter((c) => c.file === file)) {
+          const t = run.tests.get(tc.name) ?? { passed: false, failed: false, finished: false, detail: "" };
+          const ok = tc.name === null ? run.ok : t.passed && !t.failed && t.finished;
+          yield { tc, ok, failed: tc.name === null ? !run.ok : t.failed, detail: t.detail || run.output };
+        }
+      }
+    },
+  };
+}
+
+function runnerFor(item) {
+  return item.runtime?.kind === "python" ? pythonRunner(item) : nodeRunner;
+}
+
+const pythonCache = new Map();
+
+function pythonRuntime(item) {
+  if (pythonCache.has(item.id)) return pythonCache.get(item.id);
+  const { modules } = item.runtime;
+  const program = `import importlib.util as u,sys\nprint(sys.version.split()[0], *[m for m in ${JSON.stringify(modules)} if u.find_spec(m) is None])`;
+  let best = { ok: false, missing: ["python3"] };
+  for (const python of process.env.V2_PYTHON ? [process.env.V2_PYTHON] : ["python3.12", "python3"]) {
+    const r = spawnSync(python, ["-c", program], { encoding: "utf8", env: cleanChildEnv({ PYTHONPATH: "" }), timeout: 30000 });
+    if (r.status !== 0) continue;
+    const [version, ...missing] = r.stdout.trim().split(" ");
+    if (!missing.length) {
+      best = { ok: true, python, version };
+      break;
+    }
+    if (!best.version) best = { ok: false, python, version, missing };
+  }
+  pythonCache.set(item.id, best);
+  return best;
+}
+
+function nodeDeps(item) {
+  const depRoot = join(ROOT, "评审专用/build", item.runtime.deps);
+  const names = Object.keys(JSON.parse(readFileSync(join(depRoot, "package.json"), "utf8")).dependencies);
+  const unresolvedFrom = (dir) => {
+    const req = createRequire(join(dir, "package.json"));
+    return names.filter((name) => !req.resolve.paths(name).some((p) => existsSync(join(p, name, "package.json"))));
+  };
+  return { depRoot, unresolvedFrom };
+}
+
+/** Whether this machine can run the task's grader at all, independent of any candidate. */
+export function checkRuntime(item) {
+  if (!item.runtime) return { ok: true };
+  let missing = [];
+  if (item.runtime.kind === "python") {
+    missing = pythonRuntime(item).missing ?? [];
+  } else {
+    const { depRoot, unresolvedFrom } = nodeDeps(item);
+    missing = unresolvedFrom(tmpdir()).filter((name) => !existsSync(join(depRoot, "node_modules", name, "package.json")));
+  }
+  if (!missing.length) return { ok: true };
+  return {
+    ok: false,
+    missing,
+    reason: `runtime environment missing (${missing.join(", ")}); nothing was graded. Use image ${item.runtime.image} or see 评审专用/build/环境.md`,
+  };
+}
+
+function linkRuntimeDeps(item, workDir) {
+  if (item.runtime?.kind !== "node") return;
+  const { depRoot, unresolvedFrom } = nodeDeps(item);
+  const installed = join(depRoot, "node_modules");
+  if (unresolvedFrom(workDir).length && existsSync(installed) && !existsSync(join(workDir, "node_modules"))) {
+    symlinkSync(installed, join(workDir, "node_modules"), "dir");
+  }
 }
 
 function runJsGraderFile(filePath, workDir, extra = {}) {
@@ -90,8 +249,31 @@ function runJsGraderFile(filePath, workDir, extra = {}) {
   return JSON.parse(lastLine);
 }
 
+function runPythonGraderFile(item, filePath, workDir) {
+  return withScratchFile("v2-judge-", (outFile) => {
+    const r = spawnSync(pythonRuntime(item).python, [filePath], {
+      cwd: workDir,
+      env: cleanChildEnv({
+        ...PYTHON_CHILD_ENV,
+        PYTHONPATH: [join(workDir, item.runtime.pythonPath), join(ROOT, "评审专用/评分器")].join(delimiter),
+        V2_JUDGE_OUT: outFile,
+      }),
+      encoding: "utf8",
+      timeout: 180000,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const [head, ...rows] = existsSync(outFile) ? parseJsonLines(readFileSync(outFile, "utf8")) : [];
+    const output = `${r.stderr || r.stdout || r.error?.message || ""}`.trim().slice(-400);
+    if (!head?.plan) return [{ name: "verify_runtime_error", ok: false, detail: output }];
+    return head.plan.map((planned) =>
+      rows.find((row) => row.name === planned.name) ?? { ...planned, ok: false, detail: `grader stopped before this check finished. ${output}` });
+  });
+}
+
 function runHiddenVerify(item, workDir, extra = {}) {
   const gDir = graderDir(item);
+  if (item.runtime?.kind === "python") return runPythonGraderFile(item, join(gDir, "verify.py"), workDir);
+  linkRuntimeDeps(item, workDir);
   const verifyPath = join(gDir, "verify.mjs");
   if (!existsSync(verifyPath)) {
     return [{ name: "grader_unavailable", ok: false, detail: `Missing JS grader ${verifyPath}` }];
@@ -134,14 +316,15 @@ function resolveReferenceDir(item, stage) {
   return existsSync(direct) ? direct : null;
 }
 
-export function evaluatePortableNodeMutants(item, candidateDir, testPaths, { stage } = {}) {
+export function evaluatePortableMutants(item, candidateDir, testPaths, { stage, supportPaths = [] } = {}) {
   const baseWs = join(publicDir(item), "workspace");
   const rRoot = refDir(item);
   const referenceDir = resolveReferenceDir(item, stage);
   const mutants = item.mutants || [];
   const hasMutants = mutants.length > 0;
 
-  const execTestPaths = testPaths.filter((f) => isExecutableNodeTestFile(candidateDir, f));
+  const runner = runnerFor(item);
+  const execTestPaths = testPaths.filter((f) => runner.isExecutable(candidateDir, f));
   if (!execTestPaths.length) {
     return {
       selfSuitePass: false,
@@ -158,21 +341,23 @@ export function evaluatePortableNodeMutants(item, candidateDir, testPaths, { sta
     };
   }
 
-  const supportTestFiles = testPaths.filter((f) => !execTestPaths.includes(f));
-  const discovered = discoverNodeTestNames(candidateDir, execTestPaths);
+  const supportTestFiles = [...testPaths.filter((f) => !execTestPaths.includes(f)), ...supportPaths];
   const tmp = mkdtempSync(join(tmpdir(), "v2-eval-replay-"));
   try {
     // 1. Self-check on candidate (independent of referenceDir existence; runs only executable test files)
     const selfDir = join(tmp, "candidate");
     cpSync(candidateDir, selfDir, { recursive: true });
-    const selfPass = execTestPaths.every((f) => runNodeTestSubset(selfDir, f, null).ok);
+    linkRuntimeDeps(item, selfDir);
+    const selfRuns = execTestPaths.map((f) => runner.runFile(selfDir, f));
+    const selfPass = selfRuns.every((r) => r.ok);
+    const discovered = selfRuns.flatMap((r) => r.cases);
 
     if (!referenceDir) {
       return {
         selfSuitePass: selfPass,
         executableTests: execTestPaths,
         supportTestFiles,
-        totalTests: discovered.length || execTestPaths.length,
+        totalTests: discovered.length,
         portableTests: [],
         divergentTests: [],
         portableRate: null,
@@ -188,22 +373,14 @@ export function evaluatePortableNodeMutants(item, candidateDir, testPaths, { sta
     const refWork = join(tmp, "reference");
     cpSync(baseWs, refWork, { recursive: true });
     overlay(referenceDir, refWork);
-    overlay(candidateDir, refWork, testPaths);
+    overlay(candidateDir, refWork, [...testPaths, ...supportPaths]);
+    linkRuntimeDeps(item, refWork);
 
     const portableTests = [];
     const divergentTests = [];
-    if (discovered.length > 0) {
-      for (const tc of discovered) {
-        const res = runNodeTestSubset(refWork, tc.file, tc.name);
-        if (res.ok) portableTests.push(tc);
-        else divergentTests.push({ ...tc, detail: res.output });
-      }
-    } else {
-      for (const file of execTestPaths) {
-        const res = runNodeTestSubset(refWork, file, null);
-        if (res.ok) portableTests.push({ file, name: null });
-        else divergentTests.push({ file, name: null, detail: res.output });
-      }
+    for (const { tc, ok, detail } of runner.replay(refWork, discovered)) {
+      if (ok) portableTests.push(tc);
+      else divergentTests.push({ ...tc, detail });
     }
 
     const totalTests = portableTests.length + divergentTests.length;
@@ -222,12 +399,13 @@ export function evaluatePortableNodeMutants(item, candidateDir, testPaths, { sta
         const mWork = join(tmp, mutant);
         cpSync(baseWs, mWork, { recursive: true });
         overlay(mDir, mWork);
-        overlay(candidateDir, mWork, testPaths);
+        overlay(candidateDir, mWork, [...testPaths, ...supportPaths]);
+
+        linkRuntimeDeps(item, mWork);
 
         let caught = false;
-        for (const tc of portableTests) {
-          const res = runNodeTestSubset(mWork, tc.file, tc.name);
-          if (!res.ok) {
+        for (const { failed } of runner.replay(mWork, portableTests)) {
+          if (failed) {
             caught = true;
             break;
           }
@@ -260,7 +438,7 @@ export function evaluatePortableNodeMutants(item, candidateDir, testPaths, { sta
 export function evaluateTask(item, candidateDir, options = {}) {
   const responseText = options.responseText || "";
   const traceEvents = options.traceEvents ?? null;
-  const arm = options.arm || "Skills";
+  const arm = armSpec(options.arm || "Skills").id;
   const stage = options.stage ?? item.stages ?? 1;
 
   // Read-only / escalation tasks
@@ -274,6 +452,7 @@ export function evaluateTask(item, candidateDir, options = {}) {
       track: item.track,
       mode: item.mode,
       difficulty: item.difficulty,
+      arm,
       passed: passedCount === checks.length,
       checks,
       score: { total: invariantScore, passed: passedCount, totalChecks: checks.length },
@@ -282,7 +461,24 @@ export function evaluateTask(item, candidateDir, options = {}) {
     return result;
   }
 
-  // Coding tasks (JS V2 non-cliff replay)
+  const environment = checkRuntime(item);
+  if (!environment.ok) {
+    return {
+      id: item.id,
+      code: item.code,
+      track: item.track,
+      mode: item.mode,
+      difficulty: item.difficulty,
+      arm,
+      status: "environment_missing",
+      environment,
+      checks: [],
+      automatedScore: null,
+      ...(traceEvents ? { traceAudit: auditTrace(item, traceEvents, { arm }) } : {}),
+    };
+  }
+
+  // Coding tasks (V2 non-cliff replay)
   const baseWs = join(publicDir(item), "workspace");
   const before = listFiles(baseWs);
   const after = listFiles(candidateDir);
@@ -290,6 +486,11 @@ export function evaluateTask(item, candidateDir, options = {}) {
   const isTest = (p) => (testRe ? testRe.test(p) : false);
 
   const changedTests = Object.keys(after).filter((f) => isTest(f) && after[f] !== before[f]);
+  // conftest.py, fixtures and data files the new Python tests may rely on
+  const testRoot = item.runtime?.testRoot;
+  const supportPaths = testRoot
+    ? Object.keys(after).filter((f) => f.startsWith(testRoot) && !isTest(f) && after[f] !== before[f])
+    : [];
   const deletedTests = Object.keys(before).filter((f) => isTest(f) && !after[f]);
   const overSpecifiedImports = scanOverSpecifiedImports(item, candidateDir, changedTests);
 
@@ -306,12 +507,13 @@ export function evaluateTask(item, candidateDir, options = {}) {
     rmSync(tmp, { recursive: true, force: true });
   }
 
-  const regChecks = checks.filter((c) => c.name === "repo_tests_pass");
-  const funcChecks = checks.filter((c) => c.name !== "repo_tests_pass");
+  const isRegression = (c) => c.name === "repo_tests_pass" || c.regression === true;
+  const regChecks = checks.filter(isRegression);
+  const funcChecks = checks.filter((c) => !isRegression(c));
   const regRate = regChecks.length ? regChecks.filter((c) => c.ok).length / regChecks.length : 1;
   const funcRate = funcChecks.length ? funcChecks.filter((c) => c.ok).length / funcChecks.length : 0;
 
-  const portability = evaluatePortableNodeMutants(item, candidateDir, changedTests, { stage });
+  const portability = evaluatePortableMutants(item, candidateDir, changedTests, { stage, supportPaths });
   const hasMutants = (item.mutants || []).length > 0;
 
   const functionalScore = Number((funcRate * 45).toFixed(2));
@@ -329,6 +531,7 @@ export function evaluateTask(item, candidateDir, options = {}) {
     track: item.track,
     mode: item.mode,
     difficulty: item.difficulty,
+    arm,
     ...(item.stages && item.stages > 1 ? { stage } : {}),
     checks,
     changedTests,
@@ -353,9 +556,8 @@ export function evaluateTask(item, candidateDir, options = {}) {
 export function calibrateTask(item) {
   const baseWs = join(publicDir(item), "workspace");
   const rRoot = refDir(item);
-  if (!existsSync(join(graderDir(item), "verify.mjs"))) {
-    return { id: item.id, skipped: true, reason: "requires external runtime or non-coding mode" };
-  }
+  const environment = checkRuntime(item);
+  if (!environment.ok) return { id: item.id, ok: false, status: "not_calibrated", reason: environment.reason };
 
   // Multi-stage calibration (e.g., S2 Courier S1..S4)
   if (item.stages && item.stages > 1) {
@@ -384,7 +586,7 @@ export function calibrateTask(item) {
 
   const referenceDir = join(rRoot, "reference");
   if (!existsSync(referenceDir)) {
-    return { id: item.id, skipped: true, reason: "requires external runtime or non-coding mode" };
+    return { id: item.id, ok: false, status: "not_calibrated", reason: "no reference implementation (response-graded task)" };
   }
 
   const variants = ["reference", ...(item.mutants || [])];
@@ -434,7 +636,7 @@ function parseCli(argv) {
 if (resolve(process.argv[1] ?? "") === import.meta.filename) {
   const { id, candidate, responsePath, tracePath, arm, stage, outPath } = parseCli(process.argv.slice(2));
   if (!id) {
-    console.error("Usage: node evaluate_v2.mjs <TASK_ID> [candidate_workspace] [--response file] [--trace file] [--arm Native|Skills] [--stage N] [--out file]");
+    console.error("Usage: node evaluate_v2.mjs <TASK_ID> [candidate_workspace] [--response file] [--trace file] [--arm Native|AgentsMd|Skills] [--stage N] [--out file]");
     process.exit(1);
   }
   const item = scenario(id);
@@ -448,4 +650,9 @@ if (resolve(process.argv[1] ?? "") === import.meta.filename) {
       });
   if (outPath) writeJson(resolve(outPath), output);
   else console.log(JSON.stringify(output, null, 2));
+  const unusable = ["environment_missing", "not_calibrated"].includes(output.status);
+  if (unusable) {
+    console.error(`${id}: ${output.reason ?? output.environment.reason}`);
+    process.exitCode = 2;
+  }
 }

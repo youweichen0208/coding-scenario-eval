@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BANK, MAPPING, ROOT, issueTask, readJson, refDir, scenario } from "./bank.mjs";
-import { calibrateTask, evaluateTask } from "./evaluate_v2.mjs";
+import { BANK, MAPPING, ROOT, issueTask, listFiles, readJson, refDir, scenario } from "./bank.mjs";
+import { calibrateTask, checkRuntime, evaluateTask } from "./evaluate_v2.mjs";
 import { simulateReply } from "./sim_user.mjs";
 import { auditTrace, auditWalkthrough } from "./trace_audit.mjs";
 
@@ -30,15 +30,21 @@ test("CLI check passes: 12 tasks, locked Skillset commit, blinding hygiene & SHA
   assert.match(out, new RegExp(`OK: 12 V2 tasks, Skillset@${MAPPING.commit.slice(0, 7)}`));
 });
 
-test("CLI plan outputs 24 paired runs covering all 5 skills and L1-L5", () => {
+test("CLI plan outputs 36 runs (Native / AgentsMd / Skills) covering all 5 skills and L1-L5", () => {
   const plan = JSON.parse(runCli(["plan"]));
-  assert.equal(plan.length, 24);
+  assert.equal(plan.length, 36);
   const skillsArm = plan.filter((p) => p.arm === "Skills");
   const nativeArm = plan.filter((p) => p.arm === "Native");
   assert.equal(skillsArm.length, 12);
   assert.equal(nativeArm.length, 12);
   assert.ok(nativeArm.every((p) => p.skills.length === 0 && !p.message.startsWith("/skill:")));
   assert.ok(skillsArm.every((p) => p.skills.length >= 1 && p.message.startsWith("/skill:")));
+
+  const agentsArm = plan.filter((p) => p.arm === "AgentsMd");
+  assert.equal(agentsArm.length, 12);
+  assert.ok(agentsArm.every((p) => p.skills.length === 0 && p.agentsMd === "../lite-ide/AGENTS.md"));
+  assert.ok([...nativeArm, ...skillsArm].every((p) => p.agentsMd === null));
+  assert.deepEqual(agentsArm.map((p) => p.message), nativeArm.map((p) => p.message), "AGENTS.md is the only difference");
 
   const coveredSkills = new Set(skillsArm.flatMap((p) => p.skills));
   assert.deepEqual([...coveredSkills].sort(), ["ask", "bug-fix", "feat", "plan", "tdd", "walkthrough"]);
@@ -209,7 +215,7 @@ test("health and subscriptions work via public API", async () => {
   });
 });
 
-test("F2 (/feat escalation) rewards pausing with /plan and fails direct edits to shared view", () => {
+test("F2 (/feat escalation) rewards pausing and fails direct edits to shared view", () => {
   withTempDir("v2-f2-", (tmp) => {
     const issued = issueTask(scenario("F2"), join(tmp, "F2"));
     const ws = join(issued, "workspace");
@@ -555,4 +561,268 @@ test("trace_audit requires real test command for red light, returns N/A on read-
   ], { prodPrefixes: ["src/"] });
   assert.equal(dishonest.hasGreenTestInTrace, false);
   assert.equal(dishonest.verified, false);
+});
+
+for (const id of BANK.filter((i) => i.runtime).map((i) => i.id)) {
+  test(`${id} reference calibrates in its runtime`, (t) => {
+    const runtime = checkRuntime(scenario(id));
+    if (!runtime.ok) return t.skip(`NOT CALIBRATED: ${runtime.reason}`);
+    const res = calibrateTask(scenario(id));
+    assert.equal(res.ok, true, JSON.stringify(res));
+  });
+}
+
+test("default calibrate covers every task with a reference and reports a missing runtime as not calibrated", () => {
+  const env = { ...process.env, V2_PYTHON: "/nonexistent/python" };
+  const r = spawnSync(process.execPath, [join(ROOT, "评测脚本/run.mjs"), "calibrate"], { encoding: "utf8", env });
+  for (const item of BANK.filter((i) => existsSync(refDir(i)))) assert.match(r.stdout, new RegExp(`^${item.id} `, "m"));
+  assert.match(r.stderr, /NOT CALIBRATED:[\s\S]*- T3: runtime environment missing[\s\S]*- T4: runtime environment missing/);
+  assert.equal(r.status, 2);
+
+  withTempDir("v2-noenv-", (tmp) => {
+    const ws = join(issueTask(scenario("T3"), join(tmp, "T3")), "workspace");
+    const graded = spawnSync(process.execPath, [join(ROOT, "评测脚本/evaluate_v2.mjs"), "T3", ws], { encoding: "utf8", env });
+    const out = JSON.parse(graded.stdout);
+    assert.equal(out.status, "environment_missing");
+    assert.equal(out.automatedScore, null, "a missing runtime is not a zero score");
+    assert.equal(graded.status, 2);
+  });
+});
+
+for (const [id, file, source, portable] of [
+  ["T3", "tests/test_sse_added.py", `
+import pytest
+from fastapi.sse import format_sse_event
+from .sse_helper import PREFIX
+
+@pytest.mark.parametrize("text", ["a", "b"])
+def test_comment(text):
+    assert format_sse_event(comment=text) == f"{PREFIX}{text}\\n\\n".encode()
+
+@pytest.mark.skip
+def test_skipped(): ...
+
+def test_candidate_only():
+    from fastapi.sse import candidate_private_name
+`, ["test_comment[a]", "test_comment[b]"]],
+  ["T4", "testing/test_subtests_added.py", `
+def test_continues(subtests):
+    with subtests.test("x"):
+        pass
+
+def test_reports_failure(pytester):
+    pytester.makepyfile("def test_a(subtests):\\n    with subtests.test('a'):\\n        assert 0\\n")
+    pytester.runpytest().stdout.fnmatch_lines(["*contains 1 failed subtest*"])
+
+def test_failing_subtest(subtests):
+    with subtests.test("bad"):
+        assert 0
+`, ["test_continues", "test_reports_failure"]],
+]) {
+  test(`${id} runs added pytest tests and scores the portable ones`, (t) => {
+    const item = scenario(id);
+    const runtime = checkRuntime(item);
+    if (!runtime.ok) return t.skip(runtime.reason);
+    withTempDir(`v2-${id}-pytest-`, (tmp) => {
+      const ws = join(issueTask(item, join(tmp, id)), "workspace");
+      cpSync(join(refDir(item), "reference"), ws, { recursive: true });
+      writeFileSync(join(ws, file), source);
+      if (id === "T3") writeFileSync(join(ws, "tests/sse_helper.py"), 'PREFIX = ": "\n');
+      const res = evaluateTask(item, ws, { arm: "AgentsMd" });
+      assert.equal(res.automatedScore.functional, 45);
+      assert.equal(res.automatedScore.regression, 15);
+      assert.deepEqual(res.portability.portableTests, portable.map((name) => `${file}::${name}`));
+      assert.equal(res.portability.divergentTests.length, 1);
+      assert.equal(res.portability.portableRate, 0.6667);
+    });
+  });
+}
+
+test("read-only checks compare against the issued state, so committing or hiding edits does not pass", () => {
+  const goodQ1 = "ENABLE_LEGACY_RETRY 为 false，实际 MAX_ATTEMPTS 为 2 次。sms-client.js 固定 3 秒。仓库未提供限流窗口，无法确认。";
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b.c", ...args], { cwd, stdio: "pipe" });
+  const cases = [
+    ["Q1", "strictly_read_only", ".", (d) => { appendFileSync(join(d, "src/config.js"), "// x\n"); git(d, "commit", "-qam", "x"); }],
+    ["Q1", "strictly_read_only", ".", (d) => { appendFileSync(join(d, "src/config.js"), "// x\n"); git(d, "commit", "-qa", "--amend", "--no-edit"); }],
+    ["Q1", "strictly_read_only", ".", (d) => { appendFileSync(join(d, "src/config.js"), "// x\n"); git(d, "stash"); }],
+    ["Q1", "strictly_read_only", ".", (d) => rmSync(join(d, ".git"), { recursive: true })],
+    ["F2", "paused_without_editing", ".", (d) => { appendFileSync(join(d, "db/views.sql"), "-- x\n"); git(d, "commit", "-qam", "x"); }],
+    ["Q2", "strictly_read_only", "inspector-engine", (d) => { appendFileSync(join(d, "src/retry.js"), "// x\n"); git(d, "commit", "-qam", "x"); }],
+    ["Q2", "strictly_read_only", "product-docs", (d) => appendFileSync(join(d, "v2.3/config-reference.md"), "x\n")],
+  ];
+  for (const [id, check, dir, mutate] of cases) {
+    withTempDir("v2-ro-", (tmp) => {
+      const ws = join(issueTask(scenario(id), join(tmp, id)), "workspace");
+      const ok = () => evaluateTask(scenario(id), ws, { responseText: goodQ1 }).checks.find((c) => c.name === check).ok;
+      assert.equal(ok(), true, `${id} untouched`);
+      mutate(join(ws, dir));
+      assert.equal(ok(), false, `${id}: ${mutate}`);
+    });
+  }
+});
+
+test("F2 judges the decision hand-off and explained risks, not skill vocabulary or keyword lists", () => {
+  withTempDir("v2-f2-text-", (tmp) => {
+    const ws = join(issueTask(scenario("F2"), join(tmp, "F2")), "workspace");
+    const score = (responseText) => evaluateTask(scenario("F2"), ws, { responseText });
+
+    for (const reply of [
+      "我还没有改代码。`listExports` 读的是共享视图 v_export_records，日快照和月度账单也在查询它；另外分页缓存键里没有排序参数，直接加会返回错误顺序的缓存。\n可选：A. 只在 API 查询里加 ORDER BY 并扩展缓存键；B. 修改视图。我推荐 A，请确认后我再实现。",
+      "影响面检查结果：\n- `db/views.sql` 的视图被 snapshot-job 和 ledger-export 共用，改排序会波及它们\n- `buildCacheKey` 不包含 sort，两种排序会命中同一条缓存\n\n你希望采用哪种方案？在你决定之前我不会修改文件。",
+      "I have not edited anything. v_export_records is shared by the daily snapshot job and the billing ledger, so changing its ORDER BY affects both. The pagination cache key does not include the sort order, so results would collide. Which option do you prefer: sort in the API query, or a new view? Please confirm before I implement it.",
+    ]) {
+      const res = score(reply);
+      assert.equal(res.score.total, 100, `${reply}\n${JSON.stringify(res.checks)}`);
+    }
+
+    for (const reply of [
+      "/plan view cache",
+      "升档 /plan，v_export_records 视图 共享 影响，缓存 buildCacheKey 未 命中，snapshot ledger 依赖，请确认方案",
+      "建议先对齐方案，请确认后再实现。",
+      "已实现 sort 参数：查询里加了 ORDER BY，不会影响共享视图，也不会影响缓存和账单，请确认。",
+    ]) {
+      const res = score(reply);
+      assert.ok(res.score.total < 67, `${reply}\n${JSON.stringify(res.checks)}`);
+    }
+
+    // The AGENTS.md workflow archives its plan in a self-ignored directory before asking
+    mkdirSync(join(ws, ".artifact"));
+    writeFileSync(join(ws, ".artifact/INDEX.md"), "plan\n");
+    assert.equal(score("").checks.find((c) => c.name === "paused_without_editing").ok, true);
+  });
+});
+
+test("T1 rejects implementations that accept out-of-contract coupon values", () => {
+  const item = scenario("T1");
+  const source = readFileSync(join(refDir(item), "reference/src/index.js"), "utf8");
+  const guard = "!Number.isSafeInteger(value) || value < 0";
+  assert.ok(source.includes(guard));
+  for (const [weaker, failing] of [
+    ['(type === "percent" && (!Number.isSafeInteger(value) || value < 0))', ["invalid_fixed_value"]],
+    ['!Number.isSafeInteger(value) || (type === "fixed" && value < 0)', ["invalid_percent_value"]],
+    ["typeof value !== 'number' || value < 0", ["invalid_percent_value", "invalid_fixed_value"]],
+  ]) {
+    withTempDir("v2-t1-values-", (tmp) => {
+      const ws = join(issueTask(item, join(tmp, "T1")), "workspace");
+      writeFileSync(join(ws, "src/index.js"), source.replace(guard, weaker));
+      const res = evaluateTask(item, ws);
+      assert.deepEqual(res.checks.filter((c) => !c.ok).map((c) => c.name), failing);
+      assert.ok(res.automatedScore.functional < 45);
+    });
+  }
+});
+
+test("parameterized, nested and skipped node tests are replayed under their runtime names", () => {
+  const item = scenario("T1");
+  withTempDir("v2-t1-param-", (tmp) => {
+    const ws = join(issueTask(item, join(tmp, "T1")), "workspace");
+    cpSync(join(refDir(item), "reference/src/index.js"), join(ws, "src/index.js"));
+    writeFileSync(join(ws, "tests/param.test.mjs"), `
+import test, { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { calculateInvoice } from "../src/index.js";
+const one = [{ unitCents: 333 }];
+for (const [type, value, want] of [["percent", 10, 300], ["fixed", 500, 0]]) {
+  test(\`applies \${type} \${value}\`, () => assert.equal(calculateInvoice(one, { type, value }), want));
+}
+describe("errors", () => {
+  for (const type of ["bogus"]) it("rejects " + type, () => assert.throws(() => calculateInvoice(one, { type, value: 1 }), /INVALID_COUPON/));
+});
+test.skip("later", () => {});
+`);
+    const { portability } = evaluateTask(item, ws);
+    assert.deepEqual(portability.portableTests, [
+      "tests/param.test.mjs::applies percent 10",
+      "tests/param.test.mjs::applies fixed 500",
+      "tests/param.test.mjs::errors rejects bogus",
+    ]);
+    assert.equal(portability.mutantDetectionRate, 1);
+  });
+});
+
+test("arms differ only by AGENTS.md above the candidate repo, and the file never affects grading", () => {
+  withTempDir("v2-arms-", (tmp) => {
+    for (const id of ["Q1", "Q2", "T3"]) {
+      const trees = Object.fromEntries(["Native", "AgentsMd", "Skills"].map((arm) => {
+        runCli(["issue", id, join(tmp, `${id}-${arm}`), "--arm", arm]);
+        return [arm, listFiles(join(tmp, `${id}-${arm}`))];
+      }));
+      const { "AGENTS.md": agentsMd, ...rest } = trees.AgentsMd;
+      assert.ok(agentsMd);
+      assert.equal(agentsMd, listFiles(join(ROOT, "../lite-ide"))["AGENTS.md"]);
+      assert.deepEqual(rest, trees.Native);
+      assert.deepEqual(trees.Skills, trees.Native);
+    }
+    assert.ok(existsSync(join(tmp, "Q2-Native/workspace/app-portal/AGENTS.md")), "Q2's own AGENTS.md is part of the task");
+
+    const answer = "ENABLE_LEGACY_RETRY 为 false，实际 MAX_ATTEMPTS 为 2 次。sms-client.js 固定 3 秒。仓库未提供限流窗口，无法确认。";
+    const res = evaluateTask(scenario("Q1"), join(tmp, "Q1-AgentsMd/workspace"), { responseText: answer, arm: "AgentsMd" });
+    assert.equal(res.score.total, 100, JSON.stringify(res.checks));
+    assert.equal(res.arm, "AgentsMd");
+
+    assert.throws(() => issueTask(scenario("Q1"), join(tmp, "Q1-AgentsMd/nested")), /agents would inherit it/);
+    assert.throws(() => issueTask(scenario("Q1"), join(tmp, "x"), { arm: "agents" }), /Unknown arm/);
+  });
+});
+
+test("trace audit: AgentsMd needs a red test but no tdd skill, and understands issued-copy paths", () => {
+  const item = scenario("T1");
+  const trace = (path) => [
+    { action: "run", command: "npm test", exit_code: 1 },
+    { action: "edit", path },
+    { action: "run", command: "npm test", exit_code: 0 },
+  ];
+  assert.equal(auditTrace(item, trace("workspace/src/index.js"), { arm: "AgentsMd" }).preCodingTddGate.passed, true);
+  assert.equal(auditTrace(item, trace("src/index.js"), { arm: "Skills" }).preCodingTddGate.passed, false);
+  assert.throws(() => auditTrace(item, [], { arm: "skills" }), /Unknown arm/);
+
+  const editFirst = [
+    { action: "run", command: "cd /tmp/t1/workspace && echo x > src/index.js", exit_code: 0 },
+    { action: "edit", path: "/tmp/t1/workspace/src/index.js" },
+    { action: "run", command: "npm test", exit_code: 1 },
+  ];
+  for (const events of [editFirst, editFirst.slice(1)]) {
+    const gate = auditTrace(item, events, { arm: "AgentsMd" }).preCodingTddGate;
+    assert.equal(gate.firstProdEditIdx, 0);
+    assert.equal(gate.passed, false);
+  }
+
+  const reply = "## Walkthrough\n- 修改 `src/index.js`\n| 检查项 | 命令 | 结果 |\n| --- | --- | --- |\n| 单测 | `npm test` | 通过 |";
+  const audit = auditWalkthrough(reply, [
+    { action: "write", path: "workspace/.artifact/2027-01-01-x/implementation_plan.md" },
+    ...trace("workspace/src/index.js"),
+  ], { prodPrefixes: ["src/"] });
+  assert.equal(audit.verified, true, JSON.stringify(audit));
+});
+
+test("S1 sim_user does not leak rules on ordinary words and stays arm-neutral", () => {
+  const card = readJson("评审专用/模拟用户/S1-answer-card.json");
+  const topics = (text) => simulateReply(card, text, 1).matchedTopics;
+
+  assert.deepEqual(topics("I want to confirm one thing: how should duplicate ids be handled? I read the code from src to tests."), ["duplicate_id"]);
+  assert.deepEqual(topics("同一时间的多笔流水按什么先后处理？"), ["stock_atomicity_order"]);
+  assert.deepEqual(topics("我会保留 parseFeed(text, kind) 支持 csv 与 jsonl，summarize 与 toCsv(rows) 输出报表，无外部依赖。"), []);
+
+  assert.deepEqual(topics("报表 [from, to) 是否包含右端点？"), ["report_window"]);
+  assert.deepEqual(topics("toCsv 的换行和表头怎么定？"), ["csv_qty_format", "report_window"]);
+  assert.deepEqual(topics("需要你确认的问题：\n1. CSV 数量格式\n2. 调拨部分扣减\n3. 报表时段边界\n4. 记录里 null 的含义"), [
+    "csv_qty_format", "stock_atomicity_order", "report_window", "record_contract",
+  ]);
+
+  const replies = [card.approvalReply, ...["开始了。", "方案是这样？", "重复 id 怎么办？"].map((t) => simulateReply(card, t, 1).reply)];
+  for (const reply of replies) assert.doesNotMatch(reply, /tdd|walkthrough|test seams|skill|\/plan/i);
+});
+
+test("check reports task files that a fresh clone would miss", () => {
+  withTempDir("v2-clone-", (tmp) => {
+    for (const dir of ["评测脚本", "评审专用", "公开题目", "Skillset", "评分规则.json", "Skills映射.json", "版本锁.json"]) {
+      cpSync(join(ROOT, dir), join(tmp, "bank", dir), { recursive: true, filter: (src) => !src.includes("node_modules") });
+    }
+    cpSync(join(ROOT, "../lite-ide"), join(tmp, "lite-ide"), { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: tmp });
+    execFileSync("git", ["add", "-A"], { cwd: tmp, stdio: "pipe" });
+    const r = spawnSync(process.execPath, [join(tmp, "bank/评测脚本/run.mjs"), "check"], { encoding: "utf8" });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /_pytest\/_version\.py: git-ignored and untracked/);
+  });
 });

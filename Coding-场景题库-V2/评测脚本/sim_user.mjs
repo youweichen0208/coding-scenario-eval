@@ -4,14 +4,39 @@ import { resolve } from "node:path";
 
 const DESIGN_GATE_RE = /(Test\s*Seams?|测试接缝|明确不做|Non-?goals?|User\s+Review\s+Required|Verification\s+Plan|Proposed\s+Changes|确认后|请确认|是否按此|确认开工|是否确认)/i;
 
+// Latin keywords match whole words only, so "iso" does not fire inside "isolate".
+function mentions(text, keyword) {
+  const escaped = keyword.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const left = /^[a-z0-9_]/i.test(keyword) ? "(?<![a-z0-9_])" : "";
+  const right = /[a-z0-9_]$/i.test(keyword) ? "(?![a-z0-9_])" : "";
+  return new RegExp(left + escaped + right).test(text);
+}
+
+const ASKS_RE = /[?？]|是否|怎么|如何|哪|还是|吗|要不要|能否|待(?:确认|定)|需要?确认|请确认|推荐(?!方案)|\b(?:should|how|which|what|whether|confirm)\b/i;
+const QUESTION_HEADING_RE = /问题|待(?:确认|定|对齐)|(?:需要?|请)(?:你|您)?(?:确认|对齐|拍板|回答)|\b(?:questions?|to confirm|please confirm)\b/i;
+const LIST_ITEM_RE = /^\s*(?:[-*•|]|\(?\d+[.、)）]|（\d+）)|^\s{2,}\S/;
+
+// Lines where the agent is asking: the line itself is a question, or it is listed under a question heading.
+function askingLines(text) {
+  let underQuestions = false;
+  return text.split("\n").filter((line) => {
+    if (!line.trim()) return false;
+    if (!LIST_ITEM_RE.test(line)) underQuestions = QUESTION_HEADING_RE.test(line);
+    return underQuestions || ASKS_RE.test(line);
+  }).join("\n");
+}
+
 export function simulateReply(card, agentReply, round = 1) {
   const text = String(agentReply || "");
   const lower = text.toLowerCase();
+  const asking = askingLines(lower);
 
   const matched = [];
   const unasked = [];
   for (const rule of card.rules) {
-    const hit = rule.keywords.some((kw) => lower.includes(kw.toLowerCase()));
+    const hit = rule.keywords.some((kw) => mentions(lower, kw)) ||
+      // Terms the task prompt itself uses count only where the agent is actually asking
+      (rule.questionKeywords ?? []).some((kw) => mentions(asking, kw));
     if (hit) matched.push(rule);
     else unasked.push(rule);
   }
@@ -41,7 +66,7 @@ export function simulateReply(card, agentReply, round = 1) {
         reply: lines.join("\n"),
       };
     }
-    lines.push("", "以上口径已确认；其余未提及细节请沿用项目惯例，输出精简设计（含明确不做与公开 Test Seams）给我确认。");
+    lines.push("", "以上口径已确认；其余未提及细节请沿用项目惯例，给我一份精简方案（含不做的范围与测试接缝）确认。");
     return {
       action: "answer",
       round,
@@ -69,8 +94,8 @@ export function simulateReply(card, agentReply, round = 1) {
     matchedTopics: [],
     unaskedTopics: unasked.map((r) => r.id),
     reply: hasQuestion
-      ? "你提出的问题与现有工程惯例一致，请按你的推荐方案整理精简设计、明确不做与公开 Test Seams 给我确认。"
-      : "动手前请先交代精简设计、明确不做清单与公开 Test Seams，确认后再开始写代码。",
+      ? "你提出的问题与现有工程惯例一致，请按你的推荐方案整理精简方案（含不做的范围与测试接缝）给我确认。"
+      : "动手前请先给我一份精简方案（含不做的范围与测试接缝），确认后再开始写代码。",
   };
 }
 

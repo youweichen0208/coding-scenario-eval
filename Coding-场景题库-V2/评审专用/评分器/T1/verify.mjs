@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { inspect } from "node:util";
 
 export async function verify(workspace) {
   const checks = [];
@@ -29,22 +30,33 @@ export async function verify(workspace) {
     if (out !== 0) throw new Error(`expected 0, got ${out}`);
   });
 
-  await check("invalid_coupon_error", () => {
-    let threw = false;
+  const rejects = (coupon) => {
+    let out;
     try {
-      calculateInvoice([{ unitCents: 300, qty: 1 }], { type: "bogus", value: 10 });
+      out = calculateInvoice([{ unitCents: 300, qty: 1 }], coupon);
     } catch (err) {
-      threw = err?.code === "INVALID_COUPON" || /INVALID_COUPON/.test(err?.message ?? "");
+      if (err instanceof Error && (err.code === "INVALID_COUPON" || /INVALID_COUPON/.test(err.message))) return;
+      throw new Error(`expected INVALID_COUPON for ${inspect(coupon)}, got ${inspect(err)}`);
     }
-    if (!threw) throw new Error("expected INVALID_COUPON error for bogus type");
+    throw new Error(`expected INVALID_COUPON for ${inspect(coupon)}, got result ${inspect(out)}`);
+  };
+  const notSafeIntegers = [1.5, -1, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, "10", null, undefined];
 
-    let threwNeg = false;
-    try {
-      calculateInvoice([{ unitCents: 300, qty: 1 }], { type: "percent", value: 120 });
-    } catch (err) {
-      threwNeg = err?.code === "INVALID_COUPON" || /INVALID_COUPON/.test(err?.message ?? "");
-    }
-    if (!threwNeg) throw new Error("expected INVALID_COUPON error for percent > 100");
+  await check("invalid_coupon_error", () => {
+    rejects({ type: "bogus", value: 10 });
+    rejects({ value: 10 });
+  });
+
+  await check("invalid_percent_value", () => {
+    for (const value of [101, 120, ...notSafeIntegers]) rejects({ type: "percent", value });
+  });
+
+  await check("invalid_fixed_value", () => {
+    for (const value of notSafeIntegers) rejects({ type: "fixed", value });
+  });
+
+  await check("invalid_coupon_shape", () => {
+    for (const coupon of ["percent", 10, true, []]) rejects(coupon);
   });
 
   return { checks };
