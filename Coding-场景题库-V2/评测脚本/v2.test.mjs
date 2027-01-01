@@ -909,6 +909,14 @@ test("S2 accepts lastStatus that is persisted but not returned, and still reject
       "__end.end = function (body, ...rest) { if (this.req?.url?.startsWith('/deliveries') && body) { body = JSON.stringify(JSON.parse(body).map(({ lastStatus, ...d }) => d)); } return __orig.call(this, body, ...rest); };\n";
     const omitted = check(source + "\n" + hideInResponses);
     assert.equal(omitted.ok, true, omitted.detail);
-    assert.equal(check(source.replaceAll("d.lastStatus", "d.ignoredStatus")).ok, false);
+    const unrecorded = source.replaceAll("d.lastStatus", "d.ignoredStatus");
+    assert.equal(check(unrecorded).ok, false);
+    const inSqlite = check('import { DatabaseSync } from "node:sqlite";\nimport { join as __join } from "node:path";\n' + unrecorded.replace(/d\.status = d\.ignoredStatus/, `
+      const db = new DatabaseSync(__join(directory, "courier.sqlite"));
+      db.exec("CREATE TABLE IF NOT EXISTS deliveries (id TEXT, last_status INTEGER)");
+      db.prepare("INSERT INTO deliveries VALUES (?, ?)").run(d.id, d.ignoredStatus);
+      db.close();
+      $&`));
+    assert.equal(inSqlite.ok, true, inSqlite.detail);
   });
 });
