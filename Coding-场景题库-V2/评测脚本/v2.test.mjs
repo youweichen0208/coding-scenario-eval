@@ -894,3 +894,21 @@ test("S1 accepts report windows given as milliseconds or ISO strings, and the si
   const asked = simulateReply(card, "请业务方确认以下口径：\n1. **数据结构**\n   - 推荐事件结构：`{ id, at, type, sku, qty }`", 1);
   assert.ok(asked.matchedTopics.includes("record_contract"));
 });
+
+test("S2 accepts lastStatus that is persisted but not returned, and still rejects one that is never recorded", () => {
+  const item = scenario("S2");
+  withTempDir("v2-s2-laststatus-", (tmp) => {
+    const ws = join(issueTask(item, join(tmp, "S2")), "workspace");
+    const source = readFileSync(join(refDir(item), "S2/reference/src/server.js"), "utf8");
+    const check = (code) => {
+      assert.notEqual(code, source);
+      writeFileSync(join(ws, "src/server.js"), code);
+      return evaluateTask(item, ws, { stage: 2 }).checks.find((c) => c.name === "independent_failures");
+    };
+    const hideInResponses = "const __end = (await import('node:http')).ServerResponse.prototype;\nconst __orig = __end.end;\n" +
+      "__end.end = function (body, ...rest) { if (this.req?.url?.startsWith('/deliveries') && body) { body = JSON.stringify(JSON.parse(body).map(({ lastStatus, ...d }) => d)); } return __orig.call(this, body, ...rest); };\n";
+    const omitted = check(source + "\n" + hideInResponses);
+    assert.equal(omitted.ok, true, omitted.detail);
+    assert.equal(check(source.replaceAll("d.lastStatus", "d.ignoredStatus")).ok, false);
+  });
+});
