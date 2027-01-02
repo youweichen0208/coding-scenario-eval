@@ -52,6 +52,7 @@ node 评测脚本/run.mjs calibrate
 | `Skills` | 与 `Native` 相同；`Skillset/` 由运行器安装 | `/skill:<name>` + 题面原文 |
 
 - **三组都从发题目录（`workspace/` 的上一层）启动 Agent**，评分时传入其中的 `workspace/`。`AGENTS.md` 位于候选 Git 仓库之外，不会被当成候选改动；如果从 `workspace/` 内启动，部分 Agent 只查找到 Git 根目录，会读不到它。
+- `lite-ide/AGENTS.md` 现为 `lite-ide@5c6f861` 的精简版；144 次真实 agent 评测用的是旧版，两者结果不能直接合并，复现方法见[运行器说明](评测脚本/agent_runs/README.md#用旧版-agentsmd-复现-144-次评测)。
 - `Q2` 自带的 `workspace/app-portal/AGENTS.md` 是题目的一部分，三组都保留。
 - 目标目录的任一上级已有 `AGENTS.md` / `CLAUDE.md` 时拒绝发题，避免污染对照组。用户级全局配置（如 `~/.claude/CLAUDE.md`）无法由脚本检查，需在运行前自行排除。
 - 默认组：`issue` 为 `Native`，评分与轨迹审计为 `Skills`；评分时请显式传 `--arm`。
