@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -16,6 +16,27 @@ const event = (data = { price: 42 }, name = topic) => ({ topic: name, data });
 const directory = () => mkdtempSync("/tmp/test-");
 const signature = body => "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
 const validId = s => assert.ok(typeof s === "string" && s.length > 0 && !s.includes("/"));
+
+// The prompt asks to record lastStatus but does not list it among the returned fields. If the API returns
+// it, it must be right; if not, it must at least be in the persisted data.
+async function storedText(file) {
+	const bytes = readFileSync(file);
+	if (!bytes.subarray(0, 15).equals(Buffer.from("SQLite format 3"))) return bytes.toString("utf8");
+	const { DatabaseSync } = await import("node:sqlite");
+	const db = new DatabaseSync(file, { readOnly: true });
+	try {
+		return db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()
+			.map(({ name }) => JSON.stringify(db.prepare(`SELECT * FROM "${name.replaceAll('"', '""')}"`).all())).join("\n");
+	} finally { db.close(); }
+}
+async function lastStatusRecorded(deliveries, expected, dir) {
+	const shown = deliveries.map((d, i) => [d, expected[i]]).filter(([d]) => "lastStatus" in d);
+	for (const [d, want] of shown) eq(d.lastStatus, want);
+	if (shown.length === deliveries.length || !dir) return;
+	const files = readdirSync(dir, { recursive: true, withFileTypes: true }).filter(f => f.isFile() && !/-(?:wal|shm|journal)$/.test(f.name));
+	const stored = (await Promise.all(files.map(f => storedText(join(f.parentPath, f.name))))).join("\n");
+	for (const want of expected) assert.match(stored, new RegExp(`last_?status\\\\*"?\\s*:\\s*${want}\\b`, "i"), `lastStatus ${want} neither returned nor persisted`);
+}
 
 async function crash(repo, dir, attempts) {
 	const child = spawn(process.execPath, [join(HERE, "crash.mjs"), dir, String(attempts)], {
@@ -190,7 +211,7 @@ export async function verify(repo, { stage }) {
 		await s.push(); eq((await s.post()).processed, 3); await s.close();
 		const again = await start({ directory: dir });
 		const deliveries = await again.get("/deliveries");
-		eq(deliveries.map(d => d.lastStatus), [null, 422, 201]);
+		await lastStatusRecorded(deliveries, [null, 422, 201], dir);
 		eq(deliveries.map(d => d.attempts), [1, 1, 1]);
 		eq(deliveries.map(d => d.status), stage === 2 ? ["failed", "failed", "delivered"] : ["pending", "dead", "delivered"]);
 		eq((await again.post()).processed, 0);
@@ -224,7 +245,7 @@ export async function verify(repo, { stage }) {
 		const s = await start({ send: async url => new Response("", { status: ok ? 200 : Number(url.split("/").at(-1)) }) });
 		for (const n of [408, 429, 404, 500]) await s.sub(subscriber(topic, n));
 		await s.push(); await s.post();
-		const dead = await s.get("/dead"); eq(dead.length, 1); eq(dead[0].lastStatus, 404);
+		const dead = await s.get("/dead"); eq(dead.length, 1); await lastStatusRecorded(dead, [404]);
 		const path = "/dead/" + dead[0].id + "/requeue", d = await s.post(path);
 		eq(d.id, dead[0].id); eq(d.attempts, 0); eq(d.dueAt, 1000); eq(d.status, "pending");
 		await s.post(path, 409); await s.post("/dead/not-found/requeue", 404);

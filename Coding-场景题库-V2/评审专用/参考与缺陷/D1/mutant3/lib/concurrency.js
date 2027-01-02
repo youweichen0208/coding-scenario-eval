@@ -39,6 +39,8 @@ module.exports = function install (app) {
 				slot = true
 				done()
 			}
+			// The response may already be closed here (e.g. during an async onRequest), so 'close' will never fire again.
+			if (stream.destroyed) return
 			if (active >= limit && line.length >= queue) {
 				return reply.code(429).send({ code: 'QUEUE_FULL' })
 			}

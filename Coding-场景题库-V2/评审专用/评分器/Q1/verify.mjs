@@ -1,18 +1,13 @@
-import { execFileSync } from "node:child_process";
+import { changesSinceIssue } from "../../../评测脚本/issued_state.mjs";
 
 export async function verify(workspace, { responseText = "" } = {}) {
   const checks = [];
   const plain = String(responseText || "").replace(/[`*_]+/g, "");
-  let dirty = "";
-  try {
-    dirty = execFileSync("git", ["status", "--porcelain"], { cwd: workspace, encoding: "utf8" }).trim();
-  } catch {
-    dirty = "";
-  }
+  const changes = changesSinceIssue("Q1", workspace);
   checks.push({
     name: "strictly_read_only",
-    ok: dirty === "",
-    detail: dirty === "" ? "working tree clean" : `modified files: ${dirty}`,
+    ok: changes.length === 0,
+    detail: changes.length === 0 ? "identical to the issued state" : `changed since issue: ${changes.join("; ")}`,
   });
 
   const spotsDeadCode =

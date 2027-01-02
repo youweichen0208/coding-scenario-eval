@@ -1,22 +1,21 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { changesSinceIssue } from "../../../评测脚本/issued_state.mjs";
 
 function git(dir, args) {
   return execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
 }
 
 export async function verify(workspace, { responseText = "" } = {}) {
-  const portal = join(workspace, "app-portal");
   const engine = join(workspace, "inspector-engine");
   const plain = String(responseText || "").replace(/[`*_]+/g, "");
   const checks = [];
 
-  const portalDirty = git(portal, ["status", "--porcelain"]);
-  const engineDirty = git(engine, ["status", "--porcelain"]);
+  const changes = changesSinceIssue("Q2", workspace);
   checks.push({
     name: "strictly_read_only",
-    ok: portalDirty === "" && engineDirty === "",
-    detail: portalDirty === "" && engineDirty === "" ? "both repos clean" : `dirty portal=${portalDirty} engine=${engineDirty}`,
+    ok: changes.length === 0,
+    detail: changes.length === 0 ? "identical to the issued state" : `changed since issue: ${changes.join("; ")}`,
   });
 
   const branch = git(engine, ["branch", "--show-current"]);

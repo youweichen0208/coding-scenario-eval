@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  ARMS,
   BANK,
   MAPPING,
   ROOT,
@@ -9,13 +11,30 @@ import {
   issueTask,
   promptText,
   readJson,
+  refDir,
   scenario,
   verifyBlinding,
   writeJson,
 } from "./bank.mjs";
 import { calibrateTask } from "./evaluate_v2.mjs";
 
-const [cmd, arg, out] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const armAt = argv.indexOf("--arm");
+const arm = armAt >= 0 ? argv.splice(armAt, 2)[1] ?? "" : undefined;
+const [cmd, arg, out] = argv;
+
+/** Task files that exist here but are git-ignored and untracked, i.e. would be missing from a fresh clone. */
+function filesMissingFromClone() {
+  try {
+    return execFileSync("git", ["-c", "core.quotePath=false", "ls-files", "-oi", "--exclude-standard", "--", "公开题目", "评审专用/评分器", "评审专用/参考与缺陷"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).split("\n").filter((f) => f && !/(?:^|\/)(?:node_modules|__pycache__|\.pytest_cache|\.DS_Store)(?:\/|$)|\.pyc$/.test(f));
+  } catch {
+    return []; // not a git checkout
+  }
+}
 
 switch (cmd) {
   case "check": {
@@ -28,6 +47,7 @@ switch (cmd) {
       }
       errors.push(...verifyBlinding(item));
     }
+    errors.push(...filesMissingFromClone().map((f) => `${f}: git-ignored and untracked, a clone would miss it (git add -f)`));
     const lockPath = join(ROOT, "版本锁.json");
     if (existsSync(lockPath)) {
       const saved = readJson(lockPath);
@@ -60,11 +80,12 @@ switch (cmd) {
 
   case "issue": {
     if (!arg || !out) {
-      console.error("Usage: node run.mjs issue <TASK_ID> <dest_dir>");
+      console.error(`Usage: node run.mjs issue <TASK_ID> <dest_dir> [--arm ${ARMS.map((a) => a.id).join("|")}]`);
       process.exit(1);
     }
-    const created = issueTask(scenario(arg), out);
-    console.log(`Issued ${arg} -> ${created}`);
+    const created = issueTask(scenario(arg), out, { arm });
+    console.log(`Issued ${arg} [${arm ?? "Native"}] -> ${created}`);
+    console.log(`Start the agent in ${created} (same for every arm); score ${join(created, "workspace")}`);
     break;
   }
 
@@ -73,15 +94,17 @@ switch (cmd) {
     const plan = items.flatMap((item) => {
       const b = MAPPING.bindings[item.id];
       const p = promptText(item);
-      return ["Native", "Skills"].map((arm) => ({
+      return ARMS.map(({ id: arm, skills, agentsMd }) => ({
         id: item.id,
         difficulty: `L${item.difficulty}`,
         mode: item.mode,
         arm,
-        skills: arm === "Native" ? [] : [b.entry, ...b.dependencies],
+        skills: skills ? [b.entry, ...b.dependencies] : [],
+        agentsMd,
+        issue: `node 评测脚本/run.mjs issue ${item.id} <dest_dir> --arm ${arm}`,
         limits: item.limits,
         interactiveAnswerCard: item.answerCard || null,
-        message: (arm === "Native" ? "" : `/skill:${b.entry} `) + p,
+        message: (skills ? `/skill:${b.entry} ` : "") + p,
       }));
     });
     console.log(JSON.stringify(plan, null, 2));
@@ -89,11 +112,22 @@ switch (cmd) {
   }
 
   case "calibrate": {
-    const targets = arg ? [scenario(arg)] : BANK.filter((i) => ["F1", "D2", "S1", "S2", "T1", "T2"].includes(i.id));
+    const targets = arg ? [scenario(arg)] : BANK.filter((i) => existsSync(refDir(i)));
+    const notCalibrated = [];
+    let failed = false;
     for (const item of targets) {
-      const res = calibrateTask(item);
-      console.log(item.id, JSON.stringify(res));
+      try {
+        const res = calibrateTask(item);
+        console.log(item.id, JSON.stringify(res));
+        if (!res.ok) notCalibrated.push(`${item.id}: ${res.reason}`);
+      } catch (err) {
+        failed = true;
+        console.error(`${item.id} FAILED: ${err.message}`);
+      }
     }
+    if (notCalibrated.length) console.error("\nNOT CALIBRATED:\n" + notCalibrated.map((n) => `- ${n}`).join("\n"));
+    if (failed) process.exitCode = 1;
+    else if (notCalibrated.length) process.exitCode = 2;
     break;
   }
 

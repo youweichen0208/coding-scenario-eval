@@ -1,5 +1,8 @@
 import { sort } from "./order.js";
+// Callers may give the window in the feed's ISO form or as milliseconds; neither is specified.
+const ms = bound => typeof bound === "string" ? Date.parse(bound) : bound;
 export function summarize(applied,{from,to}) {
+	from = ms(from), to = ms(to);
 	const totals=new Map();
 	for (const row of applied) {
 		if (row.at<from || row.at>to) continue;

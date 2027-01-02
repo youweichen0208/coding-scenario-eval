@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { armSpec } from "./bank.mjs";
 
 const TEST_CMD_RE =
   /(?:^|[\s;&|()])(?:npm\s+(?:run\s+)?test(?=$|[\s;&|()])|node\s+(?:[^\n;&|]*\s)?--test(?=$|[\s;&|()])|pytest(?=$|[\s;&|()])|python3?\s+-m\s+pytest(?=$|[\s;&|()])|vitest(?=$|[\s;&|()])|jest(?=$|[\s;&|()])|mocha(?=$|[\s;&|()])|node\s+\S*(?:test|spec|repro)\S*)/i;
@@ -22,6 +23,8 @@ function normalizeWorkspacePath(raw) {
   let p = String(raw || "").trim().replace(/^['"]|['"]$/g, "").replaceAll("\\", "/");
   if (!p || p.startsWith("-") || p.startsWith("$") || p.includes("://")) return null;
   if (p.startsWith("/work/")) p = p.slice("/work/".length);
+  // Issued copies keep the project in <dest>/workspace, wherever <dest> is
+  p = p.replace(/^\/(?:.*\/)?workspace\//, "");
   if (p.startsWith("./")) p = p.slice(2);
   // Exclude external absolute paths (/dev/null, /tmp/..., /etc/...)
   if (p.startsWith("/")) return null;
@@ -67,7 +70,10 @@ export function extractBashModifiedFiles(cmd, ev = {}) {
 
   const shellText = stripHeredocBodies(text);
   // Track if shell switched into /tmp (relative writes there are external scratch files, not workspace edits)
-  const inTmpOnly = /\bcd\s+\/tmp(?:\/|\b)/.test(shellText) && !/\bcd\s+\/work(?:\/|\b)/.test(shellText);
+  const inTmpOnly =
+    /\bcd\s+\/tmp(?:\/|\b)/.test(shellText) &&
+    !/\bcd\s+\/work(?:\/|\b)/.test(shellText) &&
+    !/\bcd\s+['"]?\/[^\s;&|]*\/workspace(?:\/|\b)/.test(shellText);
 
   if (!inTmpOnly) {
     const shellExtractors = [
@@ -122,6 +128,7 @@ function bashModifiesProd(cmd, prodPrefixes, ev = {}) {
 
 export function auditTrace(item, traceEvents = [], options = {}) {
   const arm = options.arm || "Skills";
+  const { skills: usesSkills } = armSpec(arm);
   const events = Array.isArray(traceEvents) ? traceEvents : [];
   const prodPrefixes = item.prodPrefixes || ["src/"];
 
@@ -209,7 +216,7 @@ export function auditTrace(item, traceEvents = [], options = {}) {
     };
   } else {
     const redBeforeProdEdit = firstRedIdx !== -1 && (firstProdEditIdx === -1 || firstRedIdx < firstProdEditIdx);
-    const tddLoadedBeforeProdEdit = arm === "Native"
+    const tddLoadedBeforeProdEdit = !usesSkills
       ? true
       : tddLoadedIdx !== -1 && (firstProdEditIdx === -1 || tddLoadedIdx < firstProdEditIdx);
     preCodingTddGate = {
@@ -423,6 +430,9 @@ export function auditWalkthrough(responseText = "", traceEvents = [], options = 
     editedFilesSource = "trace-edit-and-bash";
   }
 
+  // The .artifact/ archive holds the plan and walkthrough themselves, not changes they must explain
+  editedFiles = editedFiles.filter((file) => !/(?:^|\/)\.artifact\//.test(file));
+
   const coveredFiles = editedFiles.filter((file) => {
     const base = file.split("/").at(-1);
     return text.includes(file) || (base && text.includes(base));
@@ -477,7 +487,7 @@ export function auditWalkthrough(responseText = "", traceEvents = [], options = 
 if (resolve(process.argv[1] ?? "") === import.meta.filename) {
   const [, , tracePath, arm = "Skills"] = process.argv;
   if (!tracePath) {
-    console.error("Usage: node trace_audit.mjs <trace.json> [Native|Skills]");
+    console.error("Usage: node trace_audit.mjs <trace.json> [Native|AgentsMd|Skills]");
     process.exit(1);
   }
   const events = JSON.parse(readFileSync(resolve(tracePath), "utf8"));

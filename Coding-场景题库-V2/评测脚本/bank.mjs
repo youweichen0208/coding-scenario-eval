@@ -44,6 +44,13 @@ export function writeJson(relOrAbs, data) {
 export const RULES = readJson("评分规则.json");
 export const MAPPING = readJson("Skills映射.json");
 export const BANK = RULES.bank;
+export const ARMS = RULES.arms;
+
+export function armSpec(id) {
+  const arm = ARMS.find((a) => a.id === id);
+  if (!arm) throw new Error(`Unknown arm: ${id} (expected ${ARMS.map((a) => a.id).join("|")})`);
+  return arm;
+}
 
 export function scenario(id) {
   const item = BANK.find((b) => b.id === id || b.code === id);
@@ -106,6 +113,8 @@ export function computeLock() {
   const lock = {
     version: 2,
     skillsetCommit: MAPPING.commit,
+    agentsMd: Object.fromEntries(ARMS.filter((a) => a.agentsMd).map((a) => [a.id, hashFile(join(ROOT, a.agentsMd))])),
+    pythonJudge: hashFile(join(ROOT, "评审专用/评分器/judge.py")),
     skills: {},
     tasks: {},
   };
@@ -171,11 +180,29 @@ function initGitRepo(repoDir, message = "Initial workspace") {
   git(repoDir, ["commit", "-m", message]);
 }
 
-export function issueTask(item, destDir) {
+const AGENT_INSTRUCTION_FILES = ["AGENTS.md", "CLAUDE.md", "AGENTS.override.md"];
+
+// Agents also load instruction files from parent directories, which would leak into every arm.
+function assertNoInheritedInstructions(out) {
+  for (let dir = dirname(out); ; dir = dirname(dir)) {
+    const found = AGENT_INSTRUCTION_FILES.map((f) => join(dir, f)).find((f) => existsSync(f));
+    if (found) throw new Error(`Refusing to issue under ${found}: agents would inherit it. Choose another destination.`);
+    if (dir === dirname(dir)) return;
+  }
+}
+
+/**
+ * Create `<dest>/workspace` (the candidate project) plus the prompt. The arm only decides whether
+ * `<dest>/AGENTS.md` exists: one level above the candidate git repo, so it never shows up as a change.
+ */
+export function issueTask(item, destDir, { arm = "Native" } = {}) {
+  const { agentsMd } = armSpec(arm);
   const out = resolve(destDir);
   if (existsSync(out)) throw new Error(`Destination already exists: ${out}`);
+  assertNoInheritedInstructions(out);
   mkdirSync(out, { recursive: true });
   cpSync(publicDir(item), out, { recursive: true });
+  if (agentsMd) cpSync(join(ROOT, agentsMd), join(out, "AGENTS.md"));
 
   const ws = join(out, "workspace");
   if (item.gitInit === "single-repo") {
